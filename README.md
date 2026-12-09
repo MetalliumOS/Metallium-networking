@@ -1,5 +1,7 @@
 # Metallium-networking
 
+> Part of [Metallium-OS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/Metallium`.
+
 The networking of [Metallium-OS](https://github.com/MetalliumOS/Metallium-kernel), all of it user-space code: the IP stack, the
 network service, the network driver, the client API and the tests. The kernel has only the generic mechanisms (the device's
 MMIO and DMA objects, the per-program session pages, the `R_SPAWN_NET` right); nothing of the protocols is in it.
@@ -16,15 +18,15 @@ Licensed Apache-2.0 OR MIT.
 | `tools/` | `netpeer.py`, the host side of the network tests, and `with-peer.sh`, which runs a command (QEMU) with the peer alive |
 
 ## Building and testing
-This repository and the OS repository must sit **side by side** (`~/Desktop/metallium-os` and
+This repository and [Metallium-kernel](https://github.com/MetalliumOS/Metallium-kernel) must sit **side by side** (`~/Desktop/Metallium-kernel` and
 `~/Desktop/Metallium-networking`, say): the manifests refer to each other by relative path
 (`../Metallium-kernel` here, `../../Metallium-networking` there), so that each crate exists once in a build.
 
     cargo test --workspace      # here: the stack's host tests, the ring layout, and a check that the service crate compiles on the host
-    make quick-net              # in the OS repository: boots QEMU against tools/netpeer.py and runs just the network tests
-    make test                   # in the OS repository: everything, the network tests included
+    make quick-net              # in Metallium-kernel: boots QEMU against tools/netpeer.py and runs just the network tests
+    make test                   # in Metallium-kernel: everything, the network tests included
 
-`services/` depends on `metallium-driver-rt` (system calls, `println!`, mappings, virtio) from the OS repository.
+`services/` depends on `metallium-driver-rt` (system calls, `println!`, mappings, virtio) from Metallium-kernel.
 `client/net.rs` and `programs/*.rs` are not crates of their own: the OS's `programs` crate includes the client as its `net` module
 and builds the three programs as `[[bin]]` entries (its `build.rs` and linker scripts make them position-independent images), because
 they need that crate's `io`, `thread` and `program!` and cannot be a dependency of it.
@@ -33,3 +35,7 @@ they need that crate's `io`, `thread` and `program!` and cannot be a dependency 
 Only `services/src/netdrv.rs` knows virtio. A driver for another NIC takes its place by keeping the ring contract of
 `metallium-net-ring`: frames cross the rings with a 12-byte header in front (the virtio-net header; another driver leaves it zeroed).
 The Radxa ROCK 3C port ([Metallium-os-rock3c](https://github.com/MetalliumOS/Metallium-os-rock3c)) replaces `netdrv` this way.
+
+## Licence
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
