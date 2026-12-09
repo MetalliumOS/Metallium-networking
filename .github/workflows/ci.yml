@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The manifests reach into Metallium-kernel by relative path, so it is checked out next to this repository.
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Metallium-networking
+      - uses: actions/checkout@v4
+        with:
+          repository: MetalliumOS/Metallium-kernel
+          path: Metallium-kernel
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Metallium-networking
+      - name: Host tests
+        working-directory: Metallium-networking
+        run: cargo test --workspace

@@ -1,6 +1,8 @@
 # Metallium-networking
 
-> Part of [Metallium-OS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/Metallium`.
+[![CI](https://github.com/MetalliumOS/Metallium-networking/actions/workflows/ci.yml/badge.svg)](https://github.com/MetalliumOS/Metallium-networking/actions/workflows/ci.yml)
+
+> Part of [Metallium-OS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/Metallium-OS`.
 
 The networking of [Metallium-OS](https://github.com/MetalliumOS/Metallium-kernel), all of it user-space code: the IP stack, the
 network service, the network driver, the client API and the tests. The kernel has only the generic mechanisms (the device's
