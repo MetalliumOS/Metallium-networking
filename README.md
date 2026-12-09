@@ -1,6 +1,6 @@
-# metallium-networking-userspace
+# Metallium-networking
 
-The networking of [Metallium-OS](https://github.com/MetalliumOS/metallium-os), all of it user-space code: the IP stack, the
+The networking of [Metallium-OS](https://github.com/MetalliumOS/Metallium-kernel), all of it user-space code: the IP stack, the
 network service, the network driver, the client API and the tests. The kernel has only the generic mechanisms (the device's
 MMIO and DMA objects, the per-program session pages, the `R_SPAWN_NET` right); nothing of the protocols is in it.
 Licensed Apache-2.0 OR MIT.
@@ -17,8 +17,8 @@ Licensed Apache-2.0 OR MIT.
 
 ## Building and testing
 This repository and the OS repository must sit **side by side** (`~/Desktop/metallium-os` and
-`~/Desktop/metallium-networking-userspace`, say): the manifests refer to each other by relative path
-(`../metallium-os` here, `../../metallium-networking-userspace` there), so that each crate exists once in a build.
+`~/Desktop/Metallium-networking`, say): the manifests refer to each other by relative path
+(`../Metallium-kernel` here, `../../Metallium-networking` there), so that each crate exists once in a build.
 
     cargo test --workspace      # here: the stack's host tests, the ring layout, and a check that the service crate compiles on the host
     make quick-net              # in the OS repository: boots QEMU against tools/netpeer.py and runs just the network tests
@@ -32,4 +32,4 @@ they need that crate's `io`, `thread` and `program!` and cannot be a dependency 
 ## A different network device
 Only `services/src/netdrv.rs` knows virtio. A driver for another NIC takes its place by keeping the ring contract of
 `metallium-net-ring`: frames cross the rings with a 12-byte header in front (the virtio-net header; another driver leaves it zeroed).
-The Radxa ROCK 3C port ([metallium-os-rock3c](https://github.com/MetalliumOS/metallium-os-rock3c)) replaces `netdrv` this way.
+The Radxa ROCK 3C port ([Metallium-os-rock3c](https://github.com/MetalliumOS/Metallium-os-rock3c)) replaces `netdrv` this way.

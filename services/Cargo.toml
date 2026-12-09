@@ -9,7 +9,7 @@ description = "The Metallium-OS network service (netd, role 19), the virtio-net 
 metallium-net = { path = "../crates/metallium-net" }
 metallium-net-ring = { path = "../crates/metallium-net-ring" }
 # the OS repository, checked out next to this one (see README.md)
-metallium-driver-rt = { path = "../../metallium-os/libs/metallium-driver-rt" }
+metallium-driver-rt = { path = "../../Metallium-kernel/libs/metallium-driver-rt" }
 
 [lints]
 workspace = true
