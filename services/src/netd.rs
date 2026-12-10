@@ -12,6 +12,7 @@
 //! Frames reach it through the rings it shares with the network driver (`netring`); the driver pokes it with a message
 //! when there is news and once per tick, and it pokes the driver with `IRQ_RAISE`.
 use metallium_net_ring::*;
+use metallium_driver_rt::dring::{self, Client, Pop, Push};
 use metallium_driver_rt::*;
 use alloc::collections::VecDeque;
 use alloc::string::String;
@@ -115,6 +116,9 @@ enum Want {
 struct Netd {
     stack: Stack,
     tx_free: Vec<usize>,
+    /// The driver's ring (netd is its client), and the receive slots finished with that the submission ring had no room for yet.
+    c: Client,
+    rx_release: Vec<u16>,
     tx_pending: VecDeque<Vec<u8>>,
     epoch: u32,
     sessions: Vec<Option<Session>>,
@@ -140,51 +144,74 @@ fn grow(v: &mut Vec<Owner>, i: usize) -> &mut Owner {
 }
 
 impl Netd {
-    fn ring(&self, which: usize) -> Ring {
-        // SAFETY: the ring page is mapped at RING_VA for the life of this task (`init`), and `which` is one of the ring offsets in it.
-        unsafe { Ring::at(va(RING_VA) + which) }
-    }
-
     fn page(&self, k: usize) -> &'static mut [u8; 4096] {
         // SAFETY: `k < nsess()`; SESS_VA + k*0x1000 is session page k, mapped read-write in `netd()` before any request is handled. Only one such reference is live at a time (see its single use); the client program may write the page too, so the contents are treated as untrusted bytes.
         unsafe { &mut *((va(SESS_VA + k * 0x1000)) as *mut [u8; 4096]) }
     }
 
-    /// Frames the driver received.
+    /// Frames the driver received, and the transmit slots it has finished with.
     fn drain_rx(&mut self, now: u64) {
         // SAFETY: RING_VA is the ring page mapped (checked) in `netd()`; EPOCH is inside it; volatile because the driver task writes it.
         let epoch = unsafe { core::ptr::read_volatile((va(RING_VA) + EPOCH) as *const u32) };
         if epoch != self.epoch {
-            // the driver restarted: the rings are new, every transmit slot is free again
-            self.epoch = epoch;
-            self.tx_free = (0..NTX).collect();
-        }
-        let (rxq, rxfree) = (self.ring(RXQ), self.ring(RXFREE));
-        let mut returned = false;
-        for _ in 0..RING_ENTRIES {
-            let Some(v) = rxq.pop() else { break };
-            let (slot, len) = unpack(v);
-            if slot < NRX && len > HDR && len <= SLOT {
-                // SAFETY: slot < NRX and len <= SLOT were checked, so the range lies inside the BUFS_VA area mapped in `netd()`; the driver gave this slot away via RXQ and gets it back only through RXFREE, so nothing writes it meanwhile.
-                let f = unsafe { core::slice::from_raw_parts((va(BUFS_VA) + slot * SLOT + HDR) as *const u8, len - HDR) };
-                self.stack.rx(f, now);
-                self.rx_frames += 1;
-            }
-            if slot < NRX {
-                rxfree.push(entry(slot, 0));
-                returned = true;
+            // the driver restarted: its ring page is new (the driver made it before it changed the epoch), every transmit slot is free again, and the
+            // receive slots we still owed it went with the device's old queue
+            // SAFETY: the ring page is mapped at RING_VA for the life of this task.
+            match unsafe { Client::open(va(RING_VA) as *mut u8, NET_CLASS) } {
+                Ok(c) => {
+                    self.c = c;
+                    self.epoch = epoch;
+                    self.tx_free = (0..NTX).collect();
+                    self.rx_release.clear();
+                }
+                Err(e) => println!("[netd] the driver's ring page is not usable ({e:?}); keeping the old one"),
             }
         }
-        if returned {
+        for _ in 0..dring::ENTRIES {
+            let e = match self.c.cq.pop() {
+                Pop::Entry(e) => e,
+                Pop::Empty | Pop::Corrupt => break, // (corrupt: only the driver writes there; it is broken or restarting: wait for its epoch)
+            };
+            match e.op {
+                OP_RX => {
+                    let (slot, len) = (e.cookie as usize, e.len as usize);
+                    if slot < NRX && len > HDR && len <= SLOT {
+                        // SAFETY: slot < NRX and len <= SLOT were checked, so the range lies inside the BUFS_VA area mapped in `netd()`; the driver gave this slot away in an OP_RX and gets it back only through OP_RX_RELEASE, so nothing writes it meanwhile.
+                        let f = unsafe { core::slice::from_raw_parts((va(BUFS_VA) + slot * SLOT + HDR) as *const u8, len - HDR) };
+                        self.stack.rx(f, now);
+                        self.rx_frames += 1;
+                    }
+                    if slot < NRX && self.rx_release.len() < NRX {
+                        self.rx_release.push(slot as u16);
+                    }
+                }
+                OP_TX => {
+                    let slot = e.cookie as usize;
+                    if slot < NTX && !self.tx_free.contains(&slot) {
+                        self.tx_free.push(slot);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.release_rx();
+    }
+
+    /// Give the receive slots we have finished with back to the driver (as many as the submission ring has room for; the rest wait for the next round).
+    fn release_rx(&mut self) {
+        let mut pushed = false;
+        while let Some(&slot) = self.rx_release.last() {
+            let e = dring::Entry { cookie: slot as u64, op: OP_RX_RELEASE, ..dring::Entry::default() };
+            match self.c.sq.push_quiet(&e) {
+                Push::Done { .. } => {
+                    self.rx_release.pop();
+                    pushed = true;
+                }
+                Push::Full | Push::Corrupt => break,
+            }
+        }
+        if pushed {
             self.kick_driver();
-        }
-        // finished transmit slots
-        let txdone = self.ring(TXDONE);
-        while let Some(v) = txdone.pop() {
-            let (slot, _) = unpack(v);
-            if slot < NTX && !self.tx_free.contains(&slot) {
-                self.tx_free.push(slot);
-            }
         }
     }
 
@@ -200,16 +227,17 @@ impl Netd {
                 self.tx_pending.push_back(f);
             }
         }
-        let txq = self.ring(TXQ);
+        self.release_rx();
         let mut pushed = false;
-        while !self.tx_pending.is_empty() && !txq.is_full() {
+        while !self.tx_pending.is_empty() && self.c.sq.space().is_some_and(|s| s > 0) {
             let Some(slot) = self.tx_free.pop() else { break };
             let f = self.tx_pending.pop_front().unwrap();
             let n = f.len().min(SLOT - HDR);
-            // SAFETY: `slot` came from `tx_free`, which only holds values < NTX, so the transmit slot (NRX + slot) lies in the BUFS_VA area; n <= SLOT - HDR; the slot is netd's until pushed to TXQ; `f` is a separate Vec.
+            // SAFETY: `slot` came from `tx_free`, which only holds values < NTX, so the transmit slot (NRX + slot) lies in the BUFS_VA area; n <= SLOT - HDR; the slot is netd's until pushed as an OP_TX; `f` is a separate Vec.
             unsafe { core::ptr::copy_nonoverlapping(f.as_ptr(), (va(BUFS_VA) + (NRX + slot) * SLOT + HDR) as *mut u8, n) };
-            txq.push(entry(slot, n));
-            pushed = true;
+            let e = dring::Entry { cookie: slot as u64, offset: ((NRX + slot) * SLOT) as u32, len: n as u32, op: OP_TX, ..dring::Entry::default() };
+            // (there was room: the loop's condition)
+            pushed |= matches!(self.c.sq.push_quiet(&e), Push::Done { .. });
         }
         if pushed {
             self.kick_driver();
@@ -613,6 +641,21 @@ pub fn netd() -> ! {
     while unsafe { core::ptr::read_volatile((va(RING_VA) + READY) as *const u32) } == 0 {
         sleep(1);
     }
+    // the driver must speak the protocol this build speaks, and its ring must be of the format and class we know: otherwise say so and stop
+    // SAFETY: same ring page; PROTO is inside it; the driver wrote it before READY.
+    let theirs = unsafe { core::ptr::read_volatile((va(RING_VA) + PROTO) as *const u32) };
+    if !compatible(theirs) {
+        println!("[netd] refusing the network driver: it speaks protocol version {theirs}, this build speaks {PROTO_VERSION}");
+        exit(1);
+    }
+    // SAFETY: the ring page is mapped at RING_VA (checked above) and the driver made it before it set READY.
+    let client = match unsafe { Client::open(va(RING_VA) as *mut u8, NET_CLASS) } {
+        Ok(c) => c,
+        Err(e) => {
+            println!("[netd] refusing the network driver: its ring page is not one this build can use ({e:?})");
+            exit(1);
+        }
+    };
     let mut mac = [0u8; 6];
     for (i, b) in mac.iter_mut().enumerate() {
         // SAFETY: same ring page; INFO + i with i < 6 is the MAC the driver published.
@@ -623,6 +666,8 @@ pub fn netd() -> ! {
     let mut n = Netd {
         stack: Stack::new(mac, seed),
         tx_free: (0..NTX).collect(),
+        c: client,
+        rx_release: Vec::new(),
         tx_pending: VecDeque::new(),
         // SAFETY: same mapped ring page; EPOCH is inside it.
         epoch: unsafe { core::ptr::read_volatile((va(RING_VA) + EPOCH) as *const u32) },

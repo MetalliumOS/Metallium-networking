@@ -1,13 +1,14 @@
-//! The network driver (role 18): virtio-net over PCI. It moves frames between the device's two queues and the rings
-//! `netd` shares with it (see `netring`), and nothing else: it neither parses a frame nor keeps any state about
+//! The network driver (role 18): virtio-net over PCI. It moves frames between the device's two queues and the `dring` page
+//! `netd` shares with it (see `netring` for the entries), and nothing else: it neither parses a frame nor keeps any state about
 //! connections, so a crash costs only the frames in flight, and the kernel restarts it.
 //!
 //! One loop: wait for the device's interrupt, a kick from `netd` (`IRQ_RAISE`) or one tick; then hand received frames
 //! to `netd`, give finished receive slots back to the device, report sent frames, and queue the frames `netd` wants
 //! sent. `netd` is told (a message to its endpoint) whenever there is something for it, and once per tick.
-use metallium_net_ring::*;
+use metallium_driver_rt::dring::{self, status, Entry, Next, Push, Server};
 use metallium_driver_rt::virtio;
 use metallium_driver_rt::*;
+use metallium_net_ring::*;
 
 const MMIO_VA: usize = 0x8020_0000;
 const QUEUES_VA: usize = 0x8021_0000;
@@ -23,6 +24,12 @@ struct Dev {
     tx: virtio::Queue,
     bufs_pa: u64,
     pci: virtio::Pci,
+    srv: Server,
+    /// Transmit slots the device has and has not yet reported sent; `tx_inflight` counts them.
+    tx_busy: [bool; NTX],
+    tx_inflight: usize,
+    /// Receive slots `netd` holds (given to it as `OP_RX`, not yet released): only these can be released, once.
+    rx_out: [bool; NRX],
 }
 
 fn rx_buf(bufs_pa: u64, slot: usize) -> virtio::Buf {
@@ -54,11 +61,11 @@ fn init() -> Result<Dev, &'static str> {
     let mac_lo = pci.config32(0);
     let mac_hi = pci.config32(4);
     let ring = va(RING_VA);
-    for r in [RXQ, RXFREE, TXQ, TXDONE] {
-        // SAFETY: the ring page is mapped at RING_VA; `r` is one of its ring offsets.
-        unsafe { Ring::at(ring + r) }.reset();
-    }
-    // SAFETY: RING_VA is the ring page mapped (checked) from capability 5; INFO..POLL are inside its first 0x820 bytes; netd waits for READY, which is written last, behind the fence.
+    // SAFETY: RING_VA is the page mapped (checked) from capability 5, 4096 bytes and page aligned; the rings are made afresh (a crashed predecessor's are gone) before netd is told the driver is up.
+    unsafe { dring::init(ring as *mut u8, NET_CLASS) };
+    // SAFETY: the same page, just initialised for this class.
+    let srv = unsafe { Server::open(ring as *mut u8, NET_CLASS, 0) }.map_err(|_| "the ring page is not ours")?;
+    // SAFETY: INFO..PROTO are inside the page (checked by the net-ring crate's tests) and after the part `dring::init` clears; netd waits for READY, which is written last, behind the fence.
     unsafe {
         let m = (ring + INFO) as *mut u8;
         for i in 0..4 {
@@ -69,10 +76,11 @@ fn init() -> Result<Dev, &'static str> {
         }
         let epoch = core::ptr::read_volatile((ring + EPOCH) as *const u32);
         core::ptr::write_volatile((ring + EPOCH) as *mut u32, epoch.wrapping_add(1));
+        core::ptr::write_volatile((ring + PROTO) as *mut u32, PROTO_VERSION);
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         core::ptr::write_volatile((ring + READY) as *mut u32, 1);
     }
-    let mut d = Dev { rx, tx, bufs_pa, pci };
+    let mut d = Dev { rx, tx, bufs_pa, pci, srv, tx_busy: [false; NTX], tx_inflight: 0, rx_out: [false; NRX] };
     for slot in 0..NRX {
         d.rx.post(slot as u16, rx_buf(bufs_pa, slot));
     }
@@ -92,8 +100,6 @@ pub fn net_driver() -> ! {
     // SAFETY: the ring page is mapped and the MAC bytes at INFO..INFO+6 were written by this task in `init`; netd only reads them.
     let mac = unsafe { core::slice::from_raw_parts((va(RING_VA) + INFO) as *const u8, 6) };
     println!("[net] virtio-net ready, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, {NRX} receive and {NTX} transmit buffers", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    // SAFETY: the ring page is mapped at RING_VA; each offset is one of its rings.
-    let (rxq, rxfree, txq, txdone) = unsafe { (Ring::at(va(RING_VA) + RXQ), Ring::at(va(RING_VA) + RXFREE), Ring::at(va(RING_VA) + TXQ), Ring::at(va(RING_VA) + TXDONE)) };
     let mut last_event = 0u64;
     loop {
         // an interrupt, a kick from netd, or a tick
@@ -104,46 +110,74 @@ pub fn net_driver() -> ! {
             d.pci.ack_isr();
         }
         let mut news = false;
-        // frames the device received
+        // frames the device received go to netd as `OP_RX` while the completion ring has room beyond what the transmits in flight will need
         let mut posted = false;
         while let Some((id, len)) = d.rx.next_used() {
             let (id, len) = (id as usize, len as usize);
-            if id < NRX && len > HDR && len <= SLOT && rxq.push(entry(id, len)) {
+            let room = d.srv.cq.space().is_some_and(|s| s > d.tx_inflight);
+            let e = Entry { cookie: id as u64, offset: (id * SLOT) as u32, len: len as u32, op: OP_RX, status: status::OK, ..Entry::default() };
+            if id < NRX && !d.rx_out[id] && len > HDR && len <= SLOT && room && matches!(d.srv.cq.push_quiet(&e), Push::Done { .. }) {
+                d.rx_out[id] = true;
                 news = true;
-            } else if id < NRX {
+            } else if id < NRX && !d.rx_out[id] {
                 d.rx.post(id as u16, rx_buf(d.bufs_pa, id)); // nonsense, or netd is behind: give it straight back
                 posted = true;
             }
         }
-        // slots netd has finished with go back to the device
-        while let Some(v) = rxfree.pop() {
-            let (slot, _) = unpack(v);
-            if slot < NRX {
-                d.rx.post(slot as u16, rx_buf(d.bufs_pa, slot));
-                posted = true;
+        // frames the device has sent: the completions of netd's `OP_TX` (there is room: see `room` above)
+        while let Some((id, _)) = d.tx.next_used() {
+            let id = id as usize;
+            if id < NTX && d.tx_busy[id] {
+                d.tx_busy[id] = false;
+                d.tx_inflight -= 1;
+                let e = Entry { cookie: id as u64, offset: ((NRX + id) * SLOT) as u32, op: OP_TX, status: status::OK, ..Entry::default() };
+                let _ = d.srv.cq.push_quiet(&e);
+                news = true;
+            }
+        }
+        // what netd asks: frames to send, receive slots it has finished with
+        let mut sent = false;
+        for _ in 0..dring::ENTRIES {
+            let Next::Request(t) = d.srv.take() else { break }; // (a ring that is empty or corrupt: nothing to read)
+            let e = t.entry;
+            match e.op {
+                OP_RX_RELEASE => {
+                    let slot = e.cookie as usize;
+                    if slot < NRX && d.rx_out[slot] {
+                        d.rx_out[slot] = false;
+                        d.rx.post(slot as u16, rx_buf(d.bufs_pa, slot));
+                        posted = true;
+                    }
+                }
+                OP_TX => {
+                    let (slot, len) = (tx_slot(e.offset), e.len as usize);
+                    let ok = slot.is_some_and(|s| !d.tx_busy[s]) && len > 0 && len + HDR <= SLOT && e.span(BUF_BYTES as u32).is_some();
+                    let Some(slot) = slot.filter(|_| ok) else {
+                        // (refused: a bad slot, size or one still in use; the answer needs room like any other, and is dropped without it)
+                        if d.srv.cq.space().is_some_and(|s| s > d.tx_inflight) {
+                            let _ = d.srv.cq.push_quiet(&e.done(status::BAD_RANGE, 0));
+                            news = true;
+                        }
+                        continue;
+                    };
+                    let off = (NRX + slot) * SLOT;
+                    // SAFETY: slot < NTX and len + HDR <= SLOT were checked, so HDR bytes at the start of transmit slot (NRX + slot) lie inside the mapped BUFS_VA area; the device is not using this slot (`tx_busy` says it is free) and netd owns it until it is posted below.
+                    unsafe { core::ptr::write_bytes((va(BUFS_VA) + off) as *mut u8, 0, HDR) }; // the virtio header: no offloads
+                    d.tx.post(slot as u16, virtio::Buf { pa: d.bufs_pa + off as u64, va: va(BUFS_VA) + off, len: (len + HDR) as u32, dev_writes: false });
+                    d.tx_busy[slot] = true;
+                    d.tx_inflight += 1;
+                    sent = true;
+                }
+                _ => {
+                    if d.srv.cq.space().is_some_and(|s| s > d.tx_inflight) {
+                        let _ = d.srv.cq.push_quiet(&e.done(status::BAD_OP, 0));
+                        news = true;
+                    }
+                }
             }
         }
         if posted {
             d.rx.kick();
-        }
-        // frames the device has sent
-        while let Some((id, _)) = d.tx.next_used() {
-            if (id as usize) < NTX && txdone.push(id as u32) {
-                news = true;
-            }
-        }
-        // frames netd wants sent
-        let mut sent = false;
-        while let Some(v) = txq.pop() {
-            let (slot, len) = unpack(v);
-            if slot >= NTX || len == 0 || len + HDR > SLOT {
-                continue;
-            }
-            let off = (NRX + slot) * SLOT;
-            // SAFETY: slot < NTX and len + HDR <= SLOT were checked, so HDR bytes at the start of transmit slot (NRX + slot) lie inside the mapped BUFS_VA area; the device is not using this slot (netd owns it until it is posted below).
-            unsafe { core::ptr::write_bytes((va(BUFS_VA) + off) as *mut u8, 0, HDR) }; // the virtio header: no offloads
-            d.tx.post(slot as u16, virtio::Buf { pa: d.bufs_pa + off as u64, va: va(BUFS_VA) + off, len: (len + HDR) as u32, dev_writes: false });
-            sent = true;
         }
         if sent {
             d.tx.kick();
@@ -152,7 +186,7 @@ pub fn net_driver() -> ! {
         if news || now != last_event {
             last_event = now;
             // a message to netd: frames are waiting for it, or a tick has passed (it needs the time for its timers)
-            let _ = send(0, [NET_EVENT, rxq.len() as u64, 0]);
+            let _ = send(0, [NET_EVENT, d.srv.cq.space().map_or(0, |s| (dring::ENTRIES - s) as u64), 0]);
         }
     }
 }
