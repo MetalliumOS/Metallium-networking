@@ -101,6 +101,29 @@ fn settings_task(tid: u64) -> bool {
     &name[..end] == b"settings"
 }
 
+/// Tell the session service to keep the address set by hand (both words 0: DHCP), in `/data/netconf`, for the next boot.
+fn save_config(a: u64, b: u64) {
+    let _ = call(4, [12, a, b]);
+}
+
+/// Ask the session service for the address an administrator set by hand, once, when the first program uses the network (the service is surely up by then): it is used
+/// if it can work. Before that, and without one, the address comes from DHCP.
+fn saved_config() -> Option<IpConfig> {
+    let (st, r) = call(4, [11, 0, 0]);
+    if st != 0 || r[0] != (0 | 1 << 8) {
+        return None;
+    }
+    let ip = |w: u64| (w as u32).to_be_bytes();
+    let opt = |w: u64| (w as u32 != 0).then(|| ip(w));
+    IpConfig::manual(ip(r[1]), ip(r[1] >> 32), opt(r[2]), opt(r[2] >> 32))
+}
+
+/// Whether the session service says task `tid` belongs to an administrator's session (slot 4 is its endpoint; without one, or without an answer, no).
+fn admin_task(tid: u64) -> bool {
+    let (st, r) = call(4, [10 | tid << 8, 0, 0]);
+    st == 0 && r[0] == 0 && r[1] == 1
+}
+
 fn ip_word(ip: [u8; 4]) -> u64 {
     u32::from_be_bytes(ip) as u64
 }
@@ -151,6 +174,8 @@ struct Netd {
     /// The machine has no wall clock of its own (`CLOCK` op 1 has no answer): the time comes from the network, see `Ntp`.
     /// The task whose request `handle` is serving (for what only some programs may ask).
     sender: u64,
+    /// The address kept by the session service has been asked for.
+    conf_fetched: bool,
     needs_time: bool,
 }
 
@@ -414,11 +439,12 @@ impl Netd {
             },
             N_MODE => [S_OK, self.stack.is_static() as u64, 0],
             N_CONFIGURE => {
-                if !settings_task(self.sender) {
+                if !settings_task(self.sender) || !admin_task(self.sender) {
                     return [S_DENIED, 0, 0];
                 }
                 if w[1] == 0 && w[2] == 0 {
                     self.stack.use_dhcp(now);
+                    save_config(0, 0);
                     println!("[netd] address by DHCP again (asked by the settings program)");
                     return [S_OK, 0, 0];
                 }
@@ -428,6 +454,7 @@ impl Netd {
                     Some(c) => {
                         println!("[netd] address set by hand: {}.{}.{}.{}", c.addr[0], c.addr[1], c.addr[2], c.addr[3]);
                         self.stack.set_static(c);
+                        save_config(w[1], w[2]);
                         [S_OK, 0, 0]
                     }
                     None => [S_INVALID, 0, 0],
@@ -722,6 +749,7 @@ pub fn netd() -> ! {
         rx_frames: 0,
         ntp: Ntp::new(),
         sender: 0,
+        conf_fetched: false,
         needs_time: svc(CLOCK, 1, 0, 0, 0, 0)[0] as i64 == E_NOSYS,
     };
     n.stack.start_dhcp(now);
@@ -738,6 +766,13 @@ pub fn netd() -> ! {
         if m.is_call {
             let r = match n.session_of(m.sender) {
                 Some((k, gen)) => {
+                    if !n.conf_fetched {
+                        n.conf_fetched = true;
+                        if let Some(c) = saved_config() {
+                            println!("[netd] address set by hand, kept from before: {}.{}.{}.{}", c.addr[0], c.addr[1], c.addr[2], c.addr[3]);
+                            n.stack.set_static(c);
+                        }
+                    }
                     n.sender = m.sender;
                     n.handle(k, gen, m.w, now)
                 }
