@@ -18,7 +18,7 @@ use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use metallium_net::tcp::{self, State};
-use metallium_net::{DnsResult, Io, NetError, Stack};
+use metallium_net::{DnsResult, IpConfig, Io, NetError, Stack};
 
 const BUFS_VA: usize = 0x8030_0000;
 const RING_VA: usize = 0x8024_0000;
@@ -38,6 +38,11 @@ const DRIVER_ROLE: u64 = 18;
 // operations
 pub const N_STATUS: u64 = 100;
 pub const N_PING: u64 = 101;
+/// N_MODE() -> [S_OK, 1 if the address was set by hand, 0 if it comes from DHCP]
+pub const N_MODE: u64 = 103;
+/// N_CONFIGURE(addr | mask << 32, gateway | dns << 32): set the address by hand (gateway and dns 0: none); both words 0: ask DHCP again. Only the Settings program may (`S_DENIED`);
+/// a configuration that cannot work is `S_INVALID`.
+pub const N_CONFIGURE: u64 = 104;
 pub const N_PING_REPLY: u64 = 102;
 pub const N_UDP_BIND: u64 = 110;
 pub const N_UDP_SEND: u64 = 111;
@@ -70,6 +75,7 @@ pub const S_IN_USE: u64 = 5;
 pub const S_BAD_HANDLE: u64 = 6;
 pub const S_INVALID: u64 = 7;
 pub const S_FAILED: u64 = 8;
+pub const S_DENIED: u64 = 9;
 
 fn now_ms() -> u64 {
     svc(CLOCK, 0, 0, 0, 0, 0)[0] / 1_000_000
@@ -83,6 +89,16 @@ fn net_err(e: NetError) -> u64 {
         NetError::BadHandle | NetError::NotConnected => S_BAD_HANDLE,
         NetError::TooBig | NetError::InvalidInput => S_INVALID,
     }
+}
+
+/// Whether task `tid` is the Settings program: its task is named after the program (`settings`), which the program manager sets when it starts it.
+fn settings_task(tid: u64) -> bool {
+    let r = sysinfo_at(3, tid);
+    let mut name = [0u8; 16];
+    name[..8].copy_from_slice(&r[1].to_le_bytes());
+    name[8..].copy_from_slice(&r[2].to_le_bytes());
+    let end = name.iter().position(|&b| b == 0).unwrap_or(16);
+    &name[..end] == b"settings"
 }
 
 fn ip_word(ip: [u8; 4]) -> u64 {
@@ -133,6 +149,8 @@ struct Netd {
     rx_frames: u64,
     ntp: Ntp,
     /// The machine has no wall clock of its own (`CLOCK` op 1 has no answer): the time comes from the network, see `Ntp`.
+    /// The task whose request `handle` is serving (for what only some programs may ask).
+    sender: u64,
     needs_time: bool,
 }
 
@@ -394,6 +412,27 @@ impl Netd {
                 }
                 None => [S_NO_ADDRESS, 0, 0],
             },
+            N_MODE => [S_OK, self.stack.is_static() as u64, 0],
+            N_CONFIGURE => {
+                if !settings_task(self.sender) {
+                    return [S_DENIED, 0, 0];
+                }
+                if w[1] == 0 && w[2] == 0 {
+                    self.stack.use_dhcp(now);
+                    println!("[netd] address by DHCP again (asked by the settings program)");
+                    return [S_OK, 0, 0];
+                }
+                let ip = |w: u64| (w as u32).to_be_bytes();
+                let opt = |w: u64| (w as u32 != 0).then(|| ip(w));
+                match IpConfig::manual(ip(w[1]), ip(w[1] >> 32), opt(w[2]), opt(w[2] >> 32)) {
+                    Some(c) => {
+                        println!("[netd] address set by hand: {}.{}.{}.{}", c.addr[0], c.addr[1], c.addr[2], c.addr[3]);
+                        self.stack.set_static(c);
+                        [S_OK, 0, 0]
+                    }
+                    None => [S_INVALID, 0, 0],
+                }
+            }
             N_PING => {
                 let (ip, ident, seq, len) = (word_ip(w[1]), ((k as u16) << 8) | (w[2] & 0xFF) as u16, (w[2] >> 16) as u16, ((w[2] >> 32) as usize).min(MAXIO));
                 match self.stack.ping(ip, ident, seq, &pg[DATA..DATA + len], now) {
@@ -682,6 +721,7 @@ pub fn netd() -> ! {
         driver_tid: None,
         rx_frames: 0,
         ntp: Ntp::new(),
+        sender: 0,
         needs_time: svc(CLOCK, 1, 0, 0, 0, 0)[0] as i64 == E_NOSYS,
     };
     n.stack.start_dhcp(now);
@@ -697,7 +737,10 @@ pub fn netd() -> ! {
         n.drain_rx(now);
         if m.is_call {
             let r = match n.session_of(m.sender) {
-                Some((k, gen)) => n.handle(k, gen, m.w, now),
+                Some((k, gen)) => {
+                    n.sender = m.sender;
+                    n.handle(k, gen, m.w, now)
+                }
                 None => [S_INVALID, 0, 0],
             };
             reply(r);

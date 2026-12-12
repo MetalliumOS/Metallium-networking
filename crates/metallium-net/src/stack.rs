@@ -24,6 +24,34 @@ pub struct IpConfig {
     pub dns: Vec<Ip>,
 }
 
+impl IpConfig {
+    /// A configuration typed by hand, if it can work: a unicast address that is neither the network's nor its broadcast address, a contiguous mask that leaves at
+    /// least two host bits (so /31 and /32 are refused), a gateway (if any) on the same network and not the address itself, and an optional name server that is a
+    /// unicast address.
+    pub fn manual(addr: Ip, mask: Ip, gateway: Option<Ip>, dns: Option<Ip>) -> Option<IpConfig> {
+        let (a, m) = (u32::from_be_bytes(addr), u32::from_be_bytes(mask));
+        let unicast = |ip: Ip| ip[0] != 0 && ip[0] < 224 && ip[0] != 127;
+        // contiguous ones from the top, and at least two zero bits
+        if m == 0 || m.leading_ones() + m.trailing_zeros() != 32 || m.trailing_zeros() < 2 || !unicast(addr) {
+            return None;
+        }
+        let (net, bcast) = (a & m, a | !m);
+        if a == net || a == bcast {
+            return None;
+        }
+        if let Some(g) = gateway {
+            let g32 = u32::from_be_bytes(g);
+            if !unicast(g) || g32 & m != net || g32 == a || g32 == net || g32 == bcast {
+                return None;
+            }
+        }
+        if dns.is_some_and(|d| !unicast(d)) {
+            return None;
+        }
+        Some(IpConfig { addr, mask, gateway, dns: dns.into_iter().collect() })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetError {
     /// No address yet (DHCP has not finished).
@@ -211,6 +239,17 @@ impl Stack {
     pub fn set_static(&mut self, cfg: IpConfig) {
         self.cfg = Some(cfg);
         self.dhcp_enabled = false;
+    }
+
+    /// Whether the address was set by hand (`set_static`) rather than asked of a DHCP server.
+    pub fn is_static(&self) -> bool {
+        self.cfg.is_some() && !self.dhcp_enabled
+    }
+
+    /// Go back to DHCP: the address in use is dropped and a server is asked for one.
+    pub fn use_dhcp(&mut self, now: u64) {
+        self.cfg = None;
+        self.start_dhcp(now);
     }
 
     /// Ask a DHCP server for an address (and keep it renewed).

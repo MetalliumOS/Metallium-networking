@@ -7,6 +7,33 @@ use alloc::vec::Vec;
 // ---- wire formats ---------------------------------------------------------------------------------------------------------
 
 #[test]
+fn a_hand_typed_configuration_must_be_able_to_work() {
+    use crate::stack::IpConfig;
+    let ok = |a, m, g, d| IpConfig::manual(a, m, g, d);
+    let c = ok([192, 168, 1, 20], [255, 255, 255, 0], Some([192, 168, 1, 1]), Some([1, 1, 1, 1])).unwrap();
+    assert_eq!((c.gateway, c.dns.as_slice()), (Some([192, 168, 1, 1]), &[[1, 1, 1, 1]][..]));
+    assert!(ok([10, 0, 0, 2], [255, 0, 0, 0], None, None).is_some());
+    assert!(ok([192, 168, 1, 20], [255, 255, 255, 252], None, None).is_none(), ".20 is the network address of a /30");
+    for (a, m, g, d) in [
+        ([192, 168, 1, 0], [255, 255, 255, 0], None, None),                          // the network address
+        ([192, 168, 1, 255], [255, 255, 255, 0], None, None),                        // the broadcast address
+        ([192, 168, 1, 20], [255, 0, 255, 0], None, None),                           // not contiguous
+        ([192, 168, 1, 20], [0, 0, 0, 0], None, None),                               // no mask
+        ([192, 168, 1, 20], [255, 255, 255, 254], None, None),                       // /31
+        ([192, 168, 1, 20], [255, 255, 255, 255], None, None),                       // /32
+        ([0, 0, 0, 0], [255, 255, 255, 0], None, None),                              // 0.0.0.0
+        ([127, 0, 0, 1], [255, 0, 0, 0], None, None),                                // loopback
+        ([239, 1, 1, 1], [255, 255, 255, 0], None, None),                            // multicast
+        ([192, 168, 1, 20], [255, 255, 255, 0], Some([192, 168, 2, 1]), None),       // a gateway off the network
+        ([192, 168, 1, 20], [255, 255, 255, 0], Some([192, 168, 1, 20]), None),      // the gateway is us
+        ([192, 168, 1, 20], [255, 255, 255, 0], Some([192, 168, 1, 255]), None),     // the gateway is the broadcast address
+        ([192, 168, 1, 20], [255, 255, 255, 0], None, Some([0, 0, 0, 0])),           // a name server that is nobody
+    ] {
+        assert!(ok(a, m, g, d).is_none(), "{a:?} {m:?} {g:?} {d:?}");
+    }
+}
+
+#[test]
 fn checksum_matches_rfc1071_example() {
     // RFC 1071 section 3: 00 01 f2 03 f4 f5 f6 f7 sums to ddf2 (before complement)
     let d = [0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7];

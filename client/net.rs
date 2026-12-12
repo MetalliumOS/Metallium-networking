@@ -37,6 +37,8 @@ const MAXIO: usize = 4096 - DATA;
 // operations and statuses: see user/src/netd.rs
 const N_STATUS: u64 = 100;
 const N_PING: u64 = 101;
+const N_MODE: u64 = 103;
+const N_CONFIGURE: u64 = 104;
 const N_PING_REPLY: u64 = 102;
 const N_UDP_BIND: u64 = 110;
 const N_UDP_SEND: u64 = 111;
@@ -65,6 +67,7 @@ const S_NO_ADDRESS: u64 = 3;
 const S_EXHAUSTED: u64 = 4;
 const S_IN_USE: u64 = 5;
 const S_BAD_HANDLE: u64 = 6;
+const S_DENIED: u64 = 9;
 const S_FAILED: u64 = 8;
 
 static LOCK: RawMutex = RawMutex::new();
@@ -147,6 +150,7 @@ fn status_error(s: u64, detail: u64) -> Error {
         S_EXHAUSTED => ErrorKind::OutOfMemory,
         S_IN_USE => ErrorKind::AddrInUse,
         S_BAD_HANDLE => ErrorKind::NotConnected,
+        S_DENIED => ErrorKind::PermissionDenied,
         S_FAILED => match detail {
             1 => ErrorKind::ConnectionRefused,
             2 => ErrorKind::ConnectionReset,
@@ -192,6 +196,21 @@ pub fn config() -> io::Result<Config> {
     let r = simple(N_STATUS, 0, 0)?;
     let nz = |w: u64| (w != 0).then(|| Ipv4Addr::from_word(w));
     Ok(Config { addr: Ipv4Addr::from_word(r[1] & 0xFFFF_FFFF), mask: Ipv4Addr::from_word(r[1] >> 32), gateway: nz(r[2] & 0xFFFF_FFFF), dns: nz(r[2] >> 32) })
+}
+
+/// Whether the address was set by hand (true) or comes from DHCP (false).
+pub fn is_static() -> io::Result<bool> {
+    simple(N_MODE, 0, 0).map(|r| r[1] != 0)
+}
+
+/// Set the address by hand, or (`None`) ask DHCP again. Only the Settings program may: `PermissionDenied` for the others; `InvalidInput` for a configuration that cannot work
+/// (see `IpConfig::manual` in the stack).
+pub fn configure(cfg: Option<&Config>) -> io::Result<()> {
+    let (a, b) = match cfg {
+        None => (0, 0),
+        Some(c) => (c.addr.word() | c.mask.word() << 32, c.gateway.map_or(0, |g| g.word()) | c.dns.map_or(0, |d| d.word()) << 32),
+    };
+    simple(N_CONFIGURE, a, b).map(|_| ())
 }
 
 /// Wait until the machine has an address.
