@@ -9,6 +9,7 @@ pub mod ccm;
 pub mod frame;
 pub mod ie;
 pub mod sha1;
+pub mod sta;
 pub mod wpa;
 
 #[cfg(test)]

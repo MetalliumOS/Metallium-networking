@@ -288,6 +288,21 @@ pub fn data_to_ethernet(f: &[u8], out: &mut [u8]) -> Result<usize, Error> {
     Ok(total)
 }
 
+/// The same for a frame *to* the access point (ToDS): what an access point (or a test standing in for one) reads: destination, source, EtherType, payload.
+#[cfg(test)]
+pub(crate) fn data_to_ethernet_uplink(f: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let h = Header::parse(f)?;
+    let b = &f[h.len..];
+    if h.ty != TYPE_DATA || !h.to_ds || b.len() < 8 || b[..6] != LLC_SNAP || out.len() < 14 + b.len() - 8 {
+        return Err(Error::Unsupported);
+    }
+    out[0..6].copy_from_slice(&h.addr3);
+    out[6..12].copy_from_slice(&h.addr2);
+    out[12..14].copy_from_slice(&b[6..8]);
+    out[14..14 + b.len() - 8].copy_from_slice(&b[8..]);
+    Ok(14 + b.len() - 8)
+}
+
 /// An Ethernet frame as a data frame to the access point (ToDS): the header (`protected` sets the protected bit, for a body the caller will encrypt in place afterwards), then
 /// LLC/SNAP and the payload. Returns (the header's length, the total length).
 pub fn ethernet_to_data(eth: &[u8], bssid: &[u8; 6], sta: &[u8; 6], protected: bool, seq: u16, out: &mut [u8]) -> Result<(usize, usize), Error> {

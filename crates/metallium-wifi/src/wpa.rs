@@ -7,10 +7,10 @@ use crate::sha1::{hmac, pbkdf2};
 pub const PMK: usize = 32;
 pub const EAPOL_HDR: usize = 4;
 /// Offsets inside an EAPOL-Key frame (header included).
-const KEY_INFO: usize = 5;
+pub(crate) const KEY_INFO: usize = 5;
 const REPLAY: usize = 9;
-const NONCE: usize = 17;
-const MIC: usize = 81;
+pub(crate) const NONCE: usize = 17;
+pub(crate) const MIC: usize = 81;
 const DATA_LEN: usize = 97;
 const DATA: usize = 99;
 
@@ -96,15 +96,17 @@ enum State {
 }
 
 /// The station's side of the 4-way handshake.
-pub struct Supplicant<'a> {
+pub struct Supplicant {
     pmk: [u8; PMK],
     aa: [u8; 6],
     spa: [u8; 6],
     snonce: [u8; 32],
     /// The RSN information element the station put in its association request, repeated in message 2.
-    rsn: &'a [u8],
+    rsn: [u8; MAX_RSN],
+    rsn_len: usize,
     /// The one the access point announced in its beacon or probe response; message 3 must repeat it.
-    ap_rsn: &'a [u8],
+    ap_rsn: [u8; MAX_RSN],
+    ap_rsn_len: usize,
     state: State,
     anonce: [u8; 32],
     ptk: Option<Ptk>,
@@ -137,9 +139,19 @@ fn put_header(out: &mut [u8], info: u16, replay: u64, nonce: &[u8; 32], data: &[
     Ok(total)
 }
 
-impl<'a> Supplicant<'a> {
-    pub fn new(pmk: [u8; PMK], aa: [u8; 6], spa: [u8; 6], snonce: [u8; 32], rsn: &'a [u8], ap_rsn: &'a [u8]) -> Self {
-        Supplicant { pmk, aa, spa, snonce, rsn, ap_rsn, state: State::WaitMsg1, anonce: [0; 32], ptk: None, replay: None }
+/// The longest RSN element the supplicant keeps (the standard's own are 22 to about 40 bytes).
+pub const MAX_RSN: usize = 96;
+
+impl Supplicant {
+    /// `None` if an element is longer than `MAX_RSN`.
+    pub fn new(pmk: [u8; PMK], aa: [u8; 6], spa: [u8; 6], snonce: [u8; 32], rsn: &[u8], ap_rsn: &[u8]) -> Option<Self> {
+        if rsn.len() > MAX_RSN || ap_rsn.len() > MAX_RSN {
+            return None;
+        }
+        let (mut a, mut b) = ([0u8; MAX_RSN], [0u8; MAX_RSN]);
+        a[..rsn.len()].copy_from_slice(rsn);
+        b[..ap_rsn.len()].copy_from_slice(ap_rsn);
+        Some(Supplicant { pmk, aa, spa, snonce, rsn: a, rsn_len: rsn.len(), ap_rsn: b, ap_rsn_len: ap_rsn.len(), state: State::WaitMsg1, anonce: [0; 32], ptk: None, replay: None })
     }
 
     pub fn is_done(&self) -> bool {
@@ -172,7 +184,7 @@ impl<'a> Supplicant<'a> {
                 self.ptk = Some(ptk);
                 self.replay = Some(replay);
                 self.state = State::WaitMsg3;
-                let n = put_header(out, INFO_VERSION2 | INFO_PAIRWISE | INFO_MIC, replay, &self.snonce, self.rsn)?;
+                let n = put_header(out, INFO_VERSION2 | INFO_PAIRWISE | INFO_MIC, replay, &self.snonce, &self.rsn[..self.rsn_len])?;
                 let mic = eapol_mic(&ptk.kck, &out[..n]);
                 out[MIC..MIC + 16].copy_from_slice(&mic);
                 Ok(Output { reply: n, keys: None })
@@ -191,7 +203,7 @@ impl<'a> Supplicant<'a> {
                 let mut data = [0u8; 256];
                 let n = key_unwrap(&ptk.kek, &frame[DATA..DATA + dlen], &mut data).ok_or(Error::BadKeyData)?;
                 let (rsn, gtk, gtk_id) = parse_key_data(&data[..n]).ok_or(Error::BadKeyData)?;
-                if rsn != self.ap_rsn {
+                if rsn != &self.ap_rsn[..self.ap_rsn_len] {
                     return Err(Error::BadKeyData);
                 }
                 self.replay = Some(replay);
@@ -232,28 +244,28 @@ fn parse_key_data(d: &[u8]) -> Option<(&[u8], &[u8], u8)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::aes::key_wrap;
 
     const AA: [u8; 6] = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5];
     const SPA: [u8; 6] = [0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5];
     // an RSN element: version 1, group CCMP, one pairwise CCMP, one AKM PSK, capabilities 0
-    const RSN: [u8; 22] = [0x30, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0];
+    pub(crate) const RSN: [u8; 22] = [0x30, 20, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0];
 
     /// The access point's half, in the test: builds messages 1 and 3 and checks 2 and 4.
-    struct Ap {
-        pmk: [u8; 32],
-        anonce: [u8; 32],
-        ptk: Option<Ptk>,
+    pub(crate) struct Ap {
+        pub(crate) pmk: [u8; 32],
+        pub(crate) anonce: [u8; 32],
+        pub(crate) ptk: Option<Ptk>,
     }
 
     impl Ap {
-        fn msg1(&self, out: &mut [u8], replay: u64) -> usize {
+        pub(crate) fn msg1(&self, out: &mut [u8], replay: u64) -> usize {
             put_header(out, INFO_VERSION2 | INFO_PAIRWISE | INFO_ACK, replay, &self.anonce, &[]).unwrap()
         }
 
-        fn msg3(&self, out: &mut [u8], replay: u64, gtk: &[u8; 16], rsn: &[u8]) -> usize {
+        pub(crate) fn msg3(&self, out: &mut [u8], replay: u64, gtk: &[u8; 16], rsn: &[u8]) -> usize {
             let mut kd = [0u8; 80];
             let mut n = 0;
             kd[..rsn.len()].copy_from_slice(rsn);
@@ -277,7 +289,7 @@ mod tests {
         }
     }
 
-    fn setup() -> (Ap, [u8; 32]) {
+    pub(crate) fn setup() -> (Ap, [u8; 32]) {
         let pmk = pmk_from_passphrase(b"ThisIsAPassword", b"ThisIsASSID");
         (Ap { pmk, anonce: [0x11; 32], ptk: None }, [0x22; 32])
     }
@@ -291,7 +303,7 @@ mod tests {
     #[test]
     fn four_way_handshake() {
         let (mut ap, snonce) = setup();
-        let mut sta = Supplicant::new(ap.pmk, AA, SPA, snonce, &RSN, &RSN);
+        let mut sta = Supplicant::new(ap.pmk, AA, SPA, snonce, &RSN, &RSN).unwrap();
         let (mut m1, mut m2, mut m3, mut m4) = ([0u8; 300], [0u8; 300], [0u8; 300], [0u8; 300]);
         let n1 = ap.msg1(&mut m1, 1);
         let o = sta.receive(&m1[..n1], &mut m2).unwrap();
@@ -317,7 +329,7 @@ mod tests {
     #[test]
     fn a_wrong_passphrase_fails_at_message_3() {
         let (mut ap, snonce) = setup();
-        let mut sta = Supplicant::new(pmk_from_passphrase(b"another passphrase", b"ThisIsASSID"), AA, SPA, snonce, &RSN, &RSN);
+        let mut sta = Supplicant::new(pmk_from_passphrase(b"another passphrase", b"ThisIsASSID"), AA, SPA, snonce, &RSN, &RSN).unwrap();
         let (mut m1, mut m2, mut m3, mut m4) = ([0u8; 300], [0u8; 300], [0u8; 300], [0u8; 300]);
         let n1 = ap.msg1(&mut m1, 1);
         sta.receive(&m1[..n1], &mut m2).unwrap();
@@ -331,7 +343,7 @@ mod tests {
         let (mut ap, snonce) = setup();
         let mut other = RSN;
         other[7] = 2; // the group cipher TKIP instead of CCMP, as an attacker might announce
-        let mut sta = Supplicant::new(ap.pmk, AA, SPA, snonce, &RSN, &RSN);
+        let mut sta = Supplicant::new(ap.pmk, AA, SPA, snonce, &RSN, &RSN).unwrap();
         let (mut m1, mut m2, mut m3, mut m4) = ([0u8; 300], [0u8; 300], [0u8; 300], [0u8; 300]);
         let n1 = ap.msg1(&mut m1, 1);
         sta.receive(&m1[..n1], &mut m2).unwrap();
