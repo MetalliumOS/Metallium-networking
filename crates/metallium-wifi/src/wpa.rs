@@ -86,6 +86,8 @@ pub struct Keys {
     pub gtk: [u8; 32],
     pub gtk_len: usize,
     pub gtk_id: u8,
+    /// The group key's receive sequence counter at installation (the Key RSC field of message 3, little-endian): group frames must carry a higher packet number.
+    pub gtk_rsc: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -211,7 +213,8 @@ impl Supplicant {
                 let mic = eapol_mic(&ptk.kck, &out[..m]);
                 out[MIC..MIC + 16].copy_from_slice(&mic);
                 self.state = State::Done;
-                let mut keys = Keys { ptk, gtk: [0; 32], gtk_len: gtk.len().min(32), gtk_id };
+                let rsc = frame[65..73].iter().take(6).enumerate().fold(0u64, |v, (i, &b)| v | (b as u64) << (8 * i));
+                let mut keys = Keys { ptk, gtk: [0; 32], gtk_len: gtk.len().min(32), gtk_id, gtk_rsc: rsc };
                 keys.gtk[..keys.gtk_len].copy_from_slice(&gtk[..keys.gtk_len]);
                 Ok(Output { reply: m, keys: Some(keys) })
             }

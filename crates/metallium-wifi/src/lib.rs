@@ -6,6 +6,7 @@
 
 pub mod aes;
 pub mod ccm;
+pub mod ccmp;
 pub mod frame;
 pub mod ie;
 pub mod sha1;
