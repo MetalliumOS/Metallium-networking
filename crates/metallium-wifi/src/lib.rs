@@ -9,6 +9,7 @@ pub mod ccm;
 pub mod ccmp;
 pub mod frame;
 pub mod ie;
+pub mod link;
 pub mod sha1;
 pub mod sta;
 pub mod wpa;

@@ -356,34 +356,34 @@ impl Station {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::frame::{BROADCAST, CAP_ESS, CAP_PRIVACY};
     use crate::wpa::tests::{Ap, RSN};
     use std::vec::Vec;
 
-    const STA: [u8; 6] = [2, 0, 0, 0, 0, 1];
+    pub(crate) const STA: [u8; 6] = [2, 0, 0, 0, 0, 1];
 
     /// A simulated access point on one channel.
-    struct Sim {
-        bssid: [u8; 6],
-        ssid: &'static [u8],
-        channel: u8,
-        rssi: i8,
-        pmk: Option<[u8; 32]>,
-        assoc_status: u16,
-        answer_auth: bool,
-        ap: Ap,
-        done: bool,
+    pub(crate) struct Sim {
+        pub(crate) bssid: [u8; 6],
+        pub(crate) ssid: &'static [u8],
+        pub(crate) channel: u8,
+        pub(crate) rssi: i8,
+        pub(crate) pmk: Option<[u8; 32]>,
+        pub(crate) assoc_status: u16,
+        pub(crate) answer_auth: bool,
+        pub(crate) ap: Ap,
+        pub(crate) done: bool,
     }
 
     impl Sim {
-        fn new(bssid: u8, ssid: &'static [u8], channel: u8, rssi: i8, passphrase: Option<&[u8]>) -> Sim {
+        pub(crate) fn new(bssid: u8, ssid: &'static [u8], channel: u8, rssi: i8, passphrase: Option<&[u8]>) -> Sim {
             let pmk = passphrase.map(|p| wpa::pmk_from_passphrase(p, ssid));
             Sim { bssid: [0x10, 0, 0, 0, 0, bssid], ssid, channel, rssi, pmk, assoc_status: 0, answer_auth: true, ap: Ap { pmk: pmk.unwrap_or([0; 32]), anonce: [bssid; 32], ptk: None }, done: false }
         }
 
-        fn mgmt(&self, subtype: u8, body: &[u8]) -> Vec<u8> {
+        pub(crate) fn mgmt(&self, subtype: u8, body: &[u8]) -> Vec<u8> {
             let mut f = std::vec![0u8; 24];
             f[0] = subtype << 4;
             f[4..10].copy_from_slice(&STA);
@@ -419,7 +419,7 @@ mod tests {
         }
 
         /// What this access point sends back to a frame from the station (heard only if the station is on its channel).
-        fn handle(&mut self, f: &[u8], on_channel: u8) -> Vec<Vec<u8>> {
+        pub(crate) fn handle(&mut self, f: &[u8], on_channel: u8) -> Vec<Vec<u8>> {
             if on_channel != self.channel {
                 return Vec::new();
             }
