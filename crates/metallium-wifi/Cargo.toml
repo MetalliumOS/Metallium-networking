@@ -1,0 +1,9 @@
+[package]
+name = "metallium-wifi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "An 802.11 station and WPA2-PSK stack for Metallium-OS written from the standards: frames, information elements, the 4-way handshake and CCMP (no_std, no allocation, driven by the caller)"
+
+[lints]
+workspace = true
