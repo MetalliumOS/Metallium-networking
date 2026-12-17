@@ -3,7 +3,7 @@ name = "metallium-net-services"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The Metallium-OS network service (netd, role 19), the virtio-net driver (netdrv, role 18) and the plain HTTP client, as ordinary user-space code the OS's user image links in"
+description = "The MetalliumOS network service (netd, role 19), the virtio-net driver (netdrv, role 18) and the plain HTTP client, as ordinary user-space code the OS's user image links in"
 
 [dependencies]
 metallium-net = { path = "../crates/metallium-net" }

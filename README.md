@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/MetalliumOS/Metallium-networking/actions/workflows/ci.yml/badge.svg)](https://github.com/MetalliumOS/Metallium-networking/actions/workflows/ci.yml)
 
-> Part of [Metallium-OS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/Metallium-OS`.
+> Part of [MetalliumOS](https://github.com/MetalliumOS). To build the whole system from one clone: `git clone --recursive https://github.com/MetalliumOS/MetalliumOS`.
 
-The networking of [Metallium-OS](https://github.com/MetalliumOS/Metallium-kernel), all of it user-space code: the IP stack, the
+The networking of [MetalliumOS](https://github.com/MetalliumOS/Metallium-kernel), all of it user-space code: the IP stack, the
 network service, the network driver, the client API and the tests. The kernel has only the generic mechanisms (the device's
 MMIO and DMA objects, the per-program session pages, the `R_SPAWN_NET` right); nothing of the protocols is in it.
 Licensed Apache-2.0 OR MIT.
@@ -39,7 +39,7 @@ they need that crate's `io`, `thread` and `program!` and cannot be a dependency 
 ## A different network device
 Only `services/src/netdrv.rs` knows virtio. A driver for another NIC takes its place by keeping the ring contract of
 `metallium-net-ring`: frames cross the rings with a 12-byte header in front (the virtio-net header; another driver leaves it zeroed).
-The Radxa ROCK 3C port ([Metallium-os-rock3c](https://github.com/MetalliumOS/Metallium-os-rock3c)) replaces `netdrv` this way.
+The Radxa ROCK 3C port ([MetalliumOS-rock3c](https://github.com/MetalliumOS/MetalliumOS-rock3c)) replaces `netdrv` this way.
 
 ## Licence
 

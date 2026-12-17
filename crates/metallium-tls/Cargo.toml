@@ -3,7 +3,7 @@ name = "metallium-tls"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A TLS 1.2/1.3 client for Metallium-OS: rustls (no_std, caller-driven) with the pure-Rust RustCrypto provider and the Mozilla root certificates; it checks the certificate chain, the host name and the validity dates, and does no I/O of its own"
+description = "A TLS 1.2/1.3 client for MetalliumOS: rustls (no_std, caller-driven) with the pure-Rust RustCrypto provider and the Mozilla root certificates; it checks the certificate chain, the host name and the validity dates, and does no I/O of its own"
 
 [dependencies]
 rustls = { version = "0.23", default-features = false, features = ["tls12"] }
