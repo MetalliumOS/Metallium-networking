@@ -798,6 +798,14 @@ impl Stack {
         !self.udp.iter().flatten().any(|s| s.port == port) && !self.listeners.iter().flatten().any(|l| l.port == port) && !self.conns.iter().flatten().any(|c| c.tcb.local.1 == port && !c.tcb.is_closed())
     }
 
+    /// Whether a listener may take `port`: as `port_free`, except that a connection lingering in TIME_WAIT does not hold it (what servers get with SO_REUSEADDR: a
+    /// server restarted right after its last connection closed must be able to listen again; a new SYN is matched to a live connection first).
+    fn listen_free(&self, port: u16) -> bool {
+        !self.udp.iter().flatten().any(|s| s.port == port)
+            && !self.listeners.iter().flatten().any(|l| l.port == port)
+            && !self.conns.iter().flatten().any(|c| c.tcb.local.1 == port && !c.tcb.is_closed() && c.tcb.state != tcp::State::TimeWait)
+    }
+
     fn ephemeral(&mut self) -> Option<u16> {
         for _ in 0..16384 {
             let p = self.next_port;
@@ -938,7 +946,7 @@ impl Stack {
     // ---- TCP sockets -----------------------------------------------------------------------------------------------------------------------
 
     pub fn tcp_listen(&mut self, port: u16, backlog: usize) -> Result<usize, NetError> {
-        if port == 0 || !self.port_free(port) {
+        if port == 0 || !self.listen_free(port) {
             return Err(NetError::InUse);
         }
         let l = Listener { port, backlog: backlog.clamp(1, 16) };
@@ -1013,6 +1021,11 @@ impl Stack {
 
     pub fn tcp_error(&self, id: usize) -> Option<tcp::Error> {
         self.conns.get(id)?.as_ref().and_then(|c| c.tcb.error)
+    }
+
+    /// This end of a connection: the address and port it was made from (or accepted on).
+    pub fn tcp_local(&self, id: usize) -> Option<(Ip, u16)> {
+        self.conns.get(id)?.as_ref().map(|c| c.tcb.local)
     }
 
     pub fn tcp_peer(&self, id: usize) -> Option<(Ip, u16)> {

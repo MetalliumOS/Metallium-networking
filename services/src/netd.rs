@@ -588,7 +588,9 @@ impl Netd {
                             self.watch(k, Want::TcpConnect(id));
                         }
                         let (readable, space) = self.stack.tcp_ready(id).unwrap_or((0, 0));
-                        [S_OK, code | err << 8, readable as u64 | (space as u64) << 32]
+                        // (the connection's own address too: its port in bits 16..32 of the second word, its address in the top half)
+                        let (lip, lport) = self.stack.tcp_local(id).unwrap_or(([0; 4], 0));
+                        [S_OK, code | err << 8 | (lport as u64) << 16 | ip_word(lip) << 32, readable as u64 | (space as u64) << 32]
                     }
                     N_TCP_WRITE => {
                         let len = (w[2] as usize).min(MAXIO);
