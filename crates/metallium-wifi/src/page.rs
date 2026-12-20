@@ -280,6 +280,41 @@ pub fn decode_command(page: &[u8]) -> Option<Command> {
 /// Where a command's passphrase lies on the command page: the driver zeroes it once it has a copy.
 pub const PASS_AT: core::ops::Range<usize> = 48..48 + MAX_PASS;
 
+/// The frame exchange between the Wi-Fi driver and the network driver (`netd`'s role-18 driver on a machine whose Wi-Fi sits in another task): Ethernet frames
+/// in two single-producer rings of [`frames::SLOTS`] slots, in [`frames::PAGES`] pages after the command page. Received frames go from the Wi-Fi driver to the
+/// network driver, frames to send the other way; each side moves only its own index (`head` the producer's, `tail` the consumer's), after the slot is written
+/// or read.
+pub mod frames {
+    /// Pages of the exchange: one of words, then the slots.
+    pub const PAGES: usize = 9;
+    pub const BYTES: usize = PAGES * super::PAGE;
+    /// The words (u32, little-endian): the link (1 up: connected and keyed), the station's address (6 bytes at `MAC`), then the four indexes.
+    pub const LINK: usize = 0;
+    pub const MAC: usize = 4;
+    /// Received frames: the Wi-Fi driver moves `RX_HEAD`, the network driver `RX_TAIL`.
+    pub const RX_HEAD: usize = 16;
+    pub const RX_TAIL: usize = 20;
+    /// Frames to send: the network driver moves `TX_HEAD`, the Wi-Fi driver `TX_TAIL`.
+    pub const TX_HEAD: usize = 24;
+    pub const TX_TAIL: usize = 28;
+    /// Slots in each ring, and their size: the frame's length (u32) then the frame from byte 4.
+    pub const SLOTS: usize = 8;
+    pub const SLOT: usize = 2048;
+    /// The longest frame a slot holds.
+    pub const MAX_FRAME: usize = SLOT - 4;
+    /// Where receive slot `i` and transmit slot `i` start.
+    pub const fn rx_slot(i: usize) -> usize {
+        super::PAGE + (i % SLOTS) * SLOT
+    }
+    pub const fn tx_slot(i: usize) -> usize {
+        super::PAGE + (SLOTS + i % SLOTS) * SLOT
+    }
+    /// Frames waiting in a ring whose indexes are `head` and `tail` (they run on and wrap; a ring is full at `SLOTS`).
+    pub fn waiting(head: u32, tail: u32) -> usize {
+        (head.wrapping_sub(tail) as usize).min(SLOTS)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,6 +331,17 @@ mod tests {
         encode_status(&s, &mut page);
         assert_eq!(decode_status(&page), Some(s));
         assert_eq!(decode_status(&page).unwrap().nets()[0].ssid(), b"home");
+    }
+
+    #[test]
+    fn the_exchange_slots_fit_its_pages_and_the_words_do_not_overlap_them() {
+        assert_eq!(frames::rx_slot(0), PAGE);
+        assert_eq!(frames::tx_slot(0), frames::rx_slot(frames::SLOTS - 1) + frames::SLOT);
+        assert_eq!(frames::tx_slot(frames::SLOTS - 1) + frames::SLOT, frames::BYTES);
+        assert!(frames::TX_TAIL + 4 <= PAGE && frames::MAC + 6 <= frames::RX_HEAD);
+        assert_eq!(frames::rx_slot(frames::SLOTS + 3), frames::rx_slot(3), "indexes wrap");
+        assert_eq!((frames::waiting(5, 3), frames::waiting(1, u32::MAX)), (2, 2));
+        assert!(frames::MAX_FRAME >= 1514);
     }
 
     #[test]
