@@ -123,6 +123,24 @@ impl Station {
         self.scan_channel(now, 0, 0, out)
     }
 
+    /// Join the access point of `beacon` (a beacon or probe response heard on `channel`, the radio already there) at once, without scanning: authentication first.
+    /// `Err(NoNetwork)` if it is not the configured network or cannot be joined with this configuration (an open network with a passphrase, WPA2 without CCMP and PSK).
+    pub fn join(&mut self, now: u64, beacon: &[u8], rssi: i8, channel: u8, snonce: [u8; 32], out: &mut [u8]) -> Result<Output, Failure> {
+        let bss = Bss::parse(beacon).map_err(|_| Failure::NoNetwork)?;
+        let ap = self.candidate(&bss, rssi, channel).ok_or(Failure::NoNetwork)?;
+        self.snonce = snonce;
+        Ok(self.start_auth(now, ap, 1, out))
+    }
+
+    /// The access point being joined or joined: (its address, its channel).
+    pub fn ap(&self) -> Option<([u8; 6], u8)> {
+        match &self.state {
+            State::Auth { ap, .. } | State::Assoc { ap, .. } | State::Handshake { ap, .. } => Some((ap.bssid, ap.channel)),
+            State::Connected { bssid } => Some((*bssid, 0)),
+            _ => None,
+        }
+    }
+
     /// Leave: a deauthentication frame if associated, and back to idle.
     pub fn disconnect(&mut self, out: &mut [u8]) -> Output {
         let bssid = match self.state {
@@ -172,7 +190,7 @@ impl Station {
         let ssid = self.cfg.ssid;
         let n = self.cfg.ssid_len;
         let rsn = self.cfg.pmk.is_some().then_some(&ie::STA_RSN[..]);
-        Output { tune: None, send: self.next(|s, q| frame::assoc_request(out, &s.cfg.mac, &ap.bssid, &ssid[..n], rsn, q)), event: None }
+        Output { tune: None, send: self.next(|s, q| frame::assoc_request(out, &s.cfg.mac, &ap.bssid, &ssid[..n], rsn, ap.channel, q)), event: None }
     }
 
     fn fail(&mut self, f: Failure) -> Output {
@@ -467,12 +485,17 @@ pub(crate) mod tests {
 
     /// The radio: runs the station against the simulated access points, advancing time in 10 ms steps, until an event or the limit.
     fn run(sta: &mut Station, aps: &mut [Sim], limit_ms: u64) -> (Option<Event>, u64, Vec<u8>) {
+        run_with(sta, aps, limit_ms, 0, |sta, out| sta.connect(0, [0x22; 32], out))
+    }
+
+    /// `run`, started by `start` with the radio on `channel`.
+    fn run_with(sta: &mut Station, aps: &mut [Sim], limit_ms: u64, channel: u8, start: impl FnOnce(&mut Station, &mut [u8]) -> Output) -> (Option<Event>, u64, Vec<u8>) {
         let mut now = 0u64;
-        let mut channel = 0u8;
+        let mut channel = channel;
         let mut log = Vec::new();
         let mut out = [0u8; OUT_MIN];
         let mut pending: Vec<(Vec<u8>, i8)> = Vec::new();
-        let mut o = sta.connect(now, [0x22; 32], &mut out);
+        let mut o = start(sta, &mut out);
         loop {
             let mut ev = None;
             let mut cur = o;
@@ -527,6 +550,31 @@ pub(crate) mod tests {
         assert!(aps[1].done && !aps[0].done);
         assert_eq!(&log[..11], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]); // every channel scanned, then the join tunes to 11
         assert_eq!(*log.last().unwrap(), 11);
+    }
+
+    #[test]
+    fn joins_an_access_point_from_its_beacon_without_scanning() {
+        let mut aps = [Sim::new(4, b"home", 36, -60, Some(b"correct horse"))];
+        let beacon = aps[0].beacon(frame::BEACON);
+        let mut sta = station(Some(b"correct horse"));
+        let (ev, _, log) = run_with(&mut sta, &mut aps, 5000, 36, |sta, out| sta.join(0, &beacon, -60, 36, [0x22; 32], out).unwrap());
+        let Some(Event::Connected { bssid, channel, keys, .. }) = ev else { panic!("{ev:?}") };
+        assert_eq!((bssid[5], channel), (4, 36));
+        assert!(keys.is_some() && aps[0].done);
+        assert_eq!(log, std::vec![36], "no scan: straight to the access point's channel");
+        let other = Sim::new(5, b"other", 36, -60, None).beacon(frame::BEACON);
+        let mut out = [0u8; OUT_MIN];
+        assert_eq!(station(Some(b"correct horse")).join(0, &other, -60, 36, [0; 32], &mut out).err(), Some(Failure::NoNetwork), "another network's beacon");
+    }
+
+    #[test]
+    fn a_5_ghz_association_offers_only_ofdm_rates() {
+        let mut b = [0u8; OUT_MIN];
+        let n = frame::assoc_request(&mut b, &STA, &[1; 6], b"home", None, 36, 1).unwrap();
+        assert!(b[..n].windows(10).any(|w| w == [1, 8, 0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C]));
+        assert!(!b[..n].contains(&50), "no extended rates element on 5 GHz");
+        let n = frame::assoc_request(&mut b, &STA, &[1; 6], b"home", None, 6, 1).unwrap();
+        assert!(b[..n].windows(6).any(|w| w == [50, 4, 0x30, 0x48, 0x60, 0x6C]));
     }
 
     #[test]

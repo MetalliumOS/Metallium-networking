@@ -142,6 +142,10 @@ fn put16(out: &mut [u8], at: usize, v: u16) -> Result<(), Error> {
 
 /// The rates a station announces (in units of 500 kbit/s, the basic ones with bit 7): the 2.4 GHz OFDM and CCK set most access points require.
 pub const RATES_24: [u8; 8] = [0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24];
+/// The rest of the 2.4 GHz rates (24, 36, 48, 54 Mb/s: the extended supported rates element, as a supported rates element holds eight).
+pub const RATES_24_EXT: [u8; 4] = [0x30, 0x48, 0x60, 0x6C];
+/// The 5 GHz rates (OFDM only: 6, 12 and 24 Mb/s basic, as the standard's mandatory set).
+pub const RATES_5: [u8; 8] = [0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C];
 
 /// A probe request for `ssid` (empty: any network), broadcast.
 pub fn probe_request(out: &mut [u8], sta: &[u8; 6], ssid: &[u8], seq: u16) -> Result<usize, Error> {
@@ -162,13 +166,19 @@ pub fn auth_request(out: &mut [u8], sta: &[u8; 6], bssid: &[u8; 6], seq: u16) ->
 }
 
 /// An association request: the capabilities (ESS and privacy), the listen interval, the SSID, the rates and, for a protected network, the RSN element the handshake will repeat.
-pub fn assoc_request(out: &mut [u8], sta: &[u8; 6], bssid: &[u8; 6], ssid: &[u8], rsn: Option<&[u8]>, seq: u16) -> Result<usize, Error> {
+/// An association request; `channel` picks the rates (above 14: 5 GHz, OFDM only).
+pub fn assoc_request(out: &mut [u8], sta: &[u8; 6], bssid: &[u8; 6], ssid: &[u8], rsn: Option<&[u8]>, channel: u8, seq: u16) -> Result<usize, Error> {
     let n = put_header(out, mgmt_fc(ASSOC_REQ), bssid, sta, bssid, seq)?;
     put16(out, n, CAP_ESS | if rsn.is_some() { CAP_PRIVACY } else { 0 })?;
     put16(out, n + 2, 10)?; // listen interval, in beacon intervals
     let mut w = ie::Writer::new(out, n + 4);
     w.put(ie::SSID, ssid).ok_or(Error::NoRoom)?;
-    w.put(ie::SUPPORTED_RATES, &RATES_24).ok_or(Error::NoRoom)?;
+    if channel > 14 {
+        w.put(ie::SUPPORTED_RATES, &RATES_5).ok_or(Error::NoRoom)?;
+    } else {
+        w.put(ie::SUPPORTED_RATES, &RATES_24).ok_or(Error::NoRoom)?;
+        w.put(ie::EXTENDED_RATES, &RATES_24_EXT).ok_or(Error::NoRoom)?;
+    }
     if let Some(r) = rsn {
         w.put_whole(r).ok_or(Error::NoRoom)?;
     }
@@ -371,12 +381,12 @@ mod tests {
         let h = Header::parse(&b[..n]).unwrap();
         assert_eq!((h.subtype, h.addr1, h.addr3), (AUTH, AP, AP));
         assert_eq!(&b[h.len..n], &[0, 0, 1, 0, 0, 0]);
-        let n = assoc_request(&mut b, &STA, &AP, b"home", Some(&ie::STA_RSN), 7).unwrap();
+        let n = assoc_request(&mut b, &STA, &AP, b"home", Some(&ie::STA_RSN), 6, 7).unwrap();
         let h = Header::parse(&b[..n]).unwrap();
         let body = &b[h.len..n];
         assert_eq!(u16::from_le_bytes([body[0], body[1]]), CAP_ESS | CAP_PRIVACY);
         assert_eq!(Elements::find_whole(&body[4..], ie::RSN), Some(&ie::STA_RSN[..]));
-        assert_eq!(assoc_request(&mut b[..40], &STA, &AP, b"home", Some(&ie::STA_RSN), 7), Err(Error::NoRoom));
+        assert_eq!(assoc_request(&mut b[..40], &STA, &AP, b"home", Some(&ie::STA_RSN), 6, 7), Err(Error::NoRoom));
     }
 
     #[test]
