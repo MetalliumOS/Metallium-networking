@@ -10,6 +10,8 @@ address to the host's loopback), and one connection the host makes into the gues
     7008-7011/tcp  HTTPS test servers (one authority made at start-up): 7008 good certificate, 7009 certificate for another name, 7010 expired, 7011 from another authority
     7005/tcp  slow echo: echoes in 100-byte pieces with a 5 ms pause between them
     inbound:  connects to 127.0.0.1:<forward port> until the guest answers "ping-from-host" with the same text in capitals
+    7012/tcp  inbound again: each connection makes the host do one more inbound round, then answers "inbound ok\n" (or
+              "inbound failed\n" after 20 s) and closes (the std port's test listens with std::net::TcpListener)
 
 Usage: netpeer.py <forward port>. Runs until killed.
 """
@@ -193,6 +195,16 @@ async def inbound():
         await asyncio.sleep(0.3)
 
 
+async def inbound_again(reader, writer):
+    try:
+        ok = await asyncio.wait_for(inbound(), 20)
+    except asyncio.TimeoutError:
+        ok = False
+    writer.write(b"inbound ok\n" if ok is not False else b"inbound failed\n")
+    await writer.drain()
+    writer.close()
+
+
 async def main():
     pki_dir = tempfile.mkdtemp(prefix="netpeer-pki-")
     make_pki(pki_dir)
@@ -202,6 +214,7 @@ async def main():
         await asyncio.start_server(sink, "127.0.0.1", 7004),
         await asyncio.start_server(slow_echo, "127.0.0.1", 7005),
         await asyncio.start_server(http, "127.0.0.1", 7006),
+        await asyncio.start_server(inbound_again, "127.0.0.1", 7012),
         await tls_server(7008, "good", pki_dir),
         await tls_server(7009, "wrong", pki_dir),
         await tls_server(7010, "expired", pki_dir),
