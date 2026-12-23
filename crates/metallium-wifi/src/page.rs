@@ -195,6 +195,9 @@ pub enum Op {
     Scan = 1,
     Connect = 2,
     Disconnect = 3,
+    /// The Wi-Fi switch in Settings: turn the radio's use off (disconnect, no scans, state `Off`) and on again (`Idle`). The radio itself stays up.
+    Off = 4,
+    On = 5,
 }
 
 /// A command.
@@ -266,6 +269,8 @@ pub fn decode_command(page: &[u8]) -> Option<Command> {
         1 => Op::Scan,
         2 => Op::Connect,
         3 => Op::Disconnect,
+        4 => Op::Off,
+        5 => Op::On,
         _ => Op::None,
     };
     let mut c = Command::new(u32::from_le_bytes([page[0], page[1], page[2], page[3]]), op);
