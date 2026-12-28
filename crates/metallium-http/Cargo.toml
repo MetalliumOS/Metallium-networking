@@ -1,0 +1,9 @@
+[package]
+name = "metallium-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The pure part of MetalliumOS's HTTP/1.0 client: web addresses, redirects, the request text and the reply's header. It does no I/O (the callers bring their own sockets), so the shell's client and the apps' client share it"
+
+[lints]
+workspace = true

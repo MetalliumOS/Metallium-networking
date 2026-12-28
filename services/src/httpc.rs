@@ -30,20 +30,13 @@ pub struct Url {
     pub path: String,
 }
 
+/// An `http://` address (the shared rules are `metallium-http`'s; this client has no TLS, so `https://` is refused with a clear message).
 pub fn parse_url(u: &str) -> Result<Url, String> {
-    let rest = u.strip_prefix("http://").ok_or_else(|| String::from("only http:// URLs work (no HTTPS here)"))?;
-    let (hostport, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse().map_err(|_| String::from("bad port in the URL"))?),
-        None => (hostport, 80u16),
-    };
-    if host.is_empty() {
-        return Err(String::from("no host in the URL"));
+    let url = metallium_http::parse_url(u).map_err(|e| format!("{e}"))?;
+    if url.tls {
+        return Err(String::from("only http:// URLs work (no HTTPS here)"));
     }
-    Ok(Url { host: String::from(host), port, path: String::from(path) })
+    Ok(Url { host: url.host, port: url.port, path: url.path })
 }
 
 /// The last path segment (without a query), or `index.html`.
@@ -171,7 +164,7 @@ pub fn get(url: &Url, poll: &mut dyn FnMut() -> bool) -> Result<Response, String
         }
         sleep_us(5_000);
     }
-    let req = format!("GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: metallium-os\r\nConnection: close\r\n\r\n", url.path, url.host);
+    let req = metallium_http::Url { tls: false, host: url.host.clone(), port: url.port, path: url.path.clone() }.get_request();
     let mut sent = 0;
     while sent < req.len() {
         let n = (req.len() - sent).min(MAXIO);
@@ -186,12 +179,11 @@ pub fn get(url: &Url, poll: &mut dyn FnMut() -> bool) -> Result<Response, String
     // headers: read until the blank line
     let mut head: Vec<u8> = Vec::new();
     let mut chunk = [0u8; MAXIO];
-    let end = loop {
-        if let Some(i) = head.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i;
-        }
-        if head.len() > 16 * 1024 {
-            return Err(String::from("response headers too long"));
+    let (h, body_at) = loop {
+        match metallium_http::Head::parse(&head) {
+            Ok(Some(x)) => break x,
+            Ok(None) => {}
+            Err(e) => return Err(format!("{e}")),
         }
         let n = resp.read(&mut chunk, poll)?;
         if n == 0 {
@@ -199,18 +191,10 @@ pub fn get(url: &Url, poll: &mut dyn FnMut() -> bool) -> Result<Response, String
         }
         head.extend_from_slice(&chunk[..n]);
     };
-    let text = String::from_utf8_lossy(&head[..end]).into_owned();
-    let mut lines = text.lines();
-    resp.status = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or(0);
-    for l in lines {
-        if let Some((k, v)) = l.split_once(':') {
-            match k.trim().to_ascii_lowercase().as_str() {
-                "content-length" => resp.length = v.trim().parse().ok(),
-                "location" => resp.location = Some(String::from(v.trim())),
-                _ => {}
-            }
-        }
-    }
+    resp.status = h.status as u32;
+    resp.length = h.length;
+    resp.location = h.location;
+    let end = body_at - 4;
     resp.pending = head[end + 4..].to_vec();
     Ok(resp)
 }
@@ -225,7 +209,12 @@ pub fn get_following(url: &Url, poll: &mut dyn FnMut() -> bool) -> Result<Respon
             301 | 302 | 303 | 307 | 308 => {
                 let Some(loc) = r.location.clone() else { return Err(format!("HTTP {} without a Location", r.status)) };
                 r.close();
-                cur = if loc.starts_with('/') { Url { host: cur.host.clone(), port: cur.port, path: loc } } else { parse_url(&loc)? };
+                let base = metallium_http::Url { tls: false, host: cur.host.clone(), port: cur.port, path: cur.path.clone() };
+                let next = base.redirect(&loc).map_err(|e| format!("{e}"))?;
+                if next.tls {
+                    return Err(String::from("redirected to an https:// address (no HTTPS here)"));
+                }
+                cur = Url { host: next.host, port: next.port, path: next.path };
             }
             s => {
                 r.close();

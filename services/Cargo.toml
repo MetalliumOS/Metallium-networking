@@ -8,6 +8,7 @@ description = "The MetalliumOS network service (netd, role 19), the virtio-net d
 [dependencies]
 metallium-net = { path = "../crates/metallium-net" }
 metallium-net-ring = { path = "../crates/metallium-net-ring" }
+metallium-http = { path = "../crates/metallium-http" }
 # the OS repository, checked out next to this one (see README.md)
 metallium-driver-rt = { path = "../../Metallium-kernel/libs/metallium-driver-rt" }
 
