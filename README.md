@@ -13,12 +13,14 @@ Licensed Apache-2.0 OR MIT.
 | path | what |
 |---|---|
 | `crates/metallium-net` | the stack, written from the RFCs: Ethernet, ARP, IPv4 with reassembly, ICMP echo, UDP, TCP (RFC 9293, NewReno, window scaling), a DHCP client and a DNS resolver. `no_std`, `#![forbid(unsafe_code)]`, owns no clock and no device: the caller passes the time, feeds frames in and takes frames out. Host-tested (`cargo test`) |
-| `crates/metallium-wifi` | an 802.11 station and WPA2-Personal stack written from the standards: SHA-1/HMAC/PBKDF2, AES-128, CCM, the pairwise key derivation and the station's side of the 4-way handshake, 802.11 frames and information elements, the station (scan, authenticate, associate, handshake, with retries and timeouts), CCMP data frames with replay checks and the group key, and the link that joins them (`no_std`, `#![forbid(unsafe_code)]`, no allocation, knows no radio: a driver passes frames in and takes frames out). On the OnePlus 6T the board's driver runs it and hands the frames to `netd` |
+| `crates/metallium-wifi` | an 802.11 station and WPA2-Personal stack written from the standards: SHA-1/HMAC/PBKDF2, AES-128, CCM, the pairwise key derivation and the station's side of the 4-way handshake, 802.11 frames and information elements, the station (scan, authenticate, associate, handshake, with retries and timeouts), CCMP data frames with replay checks and the group key, the link that joins them, and the shared pages through which a driver talks to the Settings app and the network driver (`no_std`, `#![forbid(unsafe_code)]`, no allocation, knows no radio: a driver passes frames in and takes frames out). On the OnePlus 6T the board's driver runs it and hands the frames to `netd` |
 | `crates/metallium-net-ring` | the ring page and packet buffers the driver and the service share (`netring`), and the message word between them. `no_std`, no dependencies |
-| `services/` | crate `metallium-net-services`: `netd` (role 19, the stack behind an IPC endpoint, session protocol in the OS's `docs/ABI.md`), `netdrv` (role 18, the virtio-net driver over PCI; the only device-specific code) and `httpc` (a plain HTTP client). The OS's user image links the crate in and starts the two roles by number |
+| `services/` | crate `metallium-net-services`: `netd` (role 19, the stack behind an IPC endpoint, session protocol in the OS's `docs/ABI.md`), `netdrv` (role 18, the virtio-net driver over PCI; the only device-specific code) and `httpc` (the shell's plain HTTP client, no TLS). The OS's user image links the crate in and starts the two roles by number |
+| `crates/metallium-http` | the pure part of the HTTP/1.0 client (`no_std`, no I/O): web addresses, redirects, the request text and the reply's header. The shell's client and the apps' client share it |
 | `crates/metallium-tls` | a TLS 1.2/1.3 client without I/O of its own: rustls (`no_std`) with the pure-Rust RustCrypto provider and the Mozilla root store (`webpki-roots`). It checks the chain, the host name and the validity dates against a wall clock the caller supplies (no clock: every connection fails). `cargo test -p metallium-tls -- --ignored` runs it against real servers, good and bad certificates (`badssl.com`). **The cryptography provider is pre-release and has not been audited**: treat HTTPS here as protection against passive and casual active attackers, not as a hardened implementation, until it is replaced or reviewed |
 | `client/net.rs` | the client API programs use: UDP sockets, TCP streams and listeners, name lookup, ping |
 | `client/tls.rs` | `TlsStream`: a TCP stream wrapped in the TLS client (`connect`, `connect_pinned` for a pinned authority); kernel random numbers (`GETRANDOM`) and the wall clock `netd` sets from network time |
+| `client/http.rs` | a blocking HTTP/1.0 client for apps: `http://` and `https://`, redirects followed, the body read in pieces |
 | `programs/` | `nettest` (the network tests, run against the host peer), `netcheck`, `fetch` (also `fetch https://host/path`) and `tlstest` (HTTPS against the peer's test servers: good certificate, wrong name, expired, unknown authority) |
 | `tools/` | `netpeer.py`, the host side of the network tests (it makes a test authority and four HTTPS servers with `openssl` at start-up), and `with-peer.sh`, which runs a command (QEMU) with the peer alive |
 
@@ -32,14 +34,15 @@ This repository and [Metallium-kernel](https://github.com/MetalliumOS/Metallium-
     make test                   # in Metallium-kernel: everything, the network tests included
 
 `services/` depends on `metallium-driver-rt` (system calls, `println!`, mappings, virtio) from Metallium-kernel.
-`client/net.rs` and `programs/*.rs` are not crates of their own: the OS's `programs` crate includes the client as its `net` module
+`client/*.rs` and `programs/*.rs` are not crates of their own: the OS's `programs` crate includes the clients as its modules (`client/net.rs` as `net`)
 and builds the three programs as `[[bin]]` entries (its `build.rs` and linker scripts make them position-independent images), because
 they need that crate's `io`, `thread` and `program!` and cannot be a dependency of it.
 
 ## A different network device
 Only `services/src/netdrv.rs` knows virtio. A driver for another NIC takes its place by keeping the ring contract of
 `metallium-net-ring`: frames cross the rings with a 12-byte header in front (the virtio-net header; another driver leaves it zeroed).
-The Radxa ROCK 3C port ([MetalliumOS-rock3c](https://github.com/MetalliumOS/MetalliumOS-rock3c)) replaces `netdrv` this way.
+On the OnePlus 6T, [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita)'s Wi-Fi network driver replaces `netdrv` this way, and so does the Radxa ROCK 3C port
+([MetalliumOS-rock3c](https://github.com/MetalliumOS/MetalliumOS-rock3c), parked for now).
 
 ## Licence
 
