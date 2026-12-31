@@ -13,7 +13,7 @@ Licensed Apache-2.0 OR MIT.
 | path | what |
 |---|---|
 | `crates/metallium-net` | the stack, written from the RFCs: Ethernet, ARP, IPv4 with reassembly, ICMP echo, UDP, TCP (RFC 9293, NewReno, window scaling), a DHCP client and a DNS resolver. `no_std`, `#![forbid(unsafe_code)]`, owns no clock and no device: the caller passes the time, feeds frames in and takes frames out. Host-tested (`cargo test`) |
-| `crates/metallium-wifi` | an 802.11 station and WPA2-Personal stack written from the standards: SHA-1/HMAC/PBKDF2, AES-128, CCM, the pairwise key derivation and the station's side of the 4-way handshake, 802.11 frames and information elements, the station (scan, authenticate, associate, handshake, with retries and timeouts), CCMP data frames with replay checks and the group key, the link that joins them, and the shared pages through which a driver talks to the Settings app and the network driver (`no_std`, `#![forbid(unsafe_code)]`, no allocation, knows no radio: a driver passes frames in and takes frames out). On the OnePlus 6T the board's driver runs it and hands the frames to `netd` |
+| `crates/metallium-wifi` | an 802.11 station and WPA2-Personal stack written from the standards: SHA-1/HMAC/PBKDF2, AES-128, CCM, the pairwise key derivation and the station's side of the 4-way handshake, 802.11 frames and information elements, the station (scan, authenticate, associate, handshake, with retries and timeouts), CCMP data frames with replay checks and the group key, the link that joins them, and the shared pages through which a driver talks to the Settings app and the network driver (`no_std`, `#![forbid(unsafe_code)]`, no allocation, knows no radio: a driver passes frames in and takes frames out). On the phone the board's driver runs it and hands the frames to `netd` |
 | `crates/metallium-net-ring` | the ring page and packet buffers the driver and the service share (`netring`), and the message word between them. `no_std`, no dependencies |
 | `services/` | crate `metallium-net-services`: `netd` (role 19, the stack behind an IPC endpoint, session protocol in the OS's `docs/ABI.md`), `netdrv` (role 18, the virtio-net driver over PCI; the only device-specific code) and `httpc` (the shell's plain HTTP client, no TLS). The OS's user image links the crate in and starts the two roles by number |
 | `crates/metallium-http` | the pure part of the HTTP/1.0 client (`no_std`, no I/O): web addresses, redirects, the request text and the reply's header. The shell's client and the apps' client share it |
@@ -41,8 +41,7 @@ they need that crate's `io`, `thread` and `program!` and cannot be a dependency 
 ## A different network device
 Only `services/src/netdrv.rs` knows virtio. A driver for another NIC takes its place by keeping the ring contract of
 `metallium-net-ring`: frames cross the rings with a 12-byte header in front (the virtio-net header; another driver leaves it zeroed).
-On the OnePlus 6T, [Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita)'s Wi-Fi network driver replaces `netdrv` this way, and so does the Radxa ROCK 3C port
-([MetalliumOS-rock3c](https://github.com/MetalliumOS/MetalliumOS-rock3c), parked for now).
+On the phone, the board overlay's Wi-Fi network driver ([Metallium-fajita](https://github.com/MetalliumOS/Metallium-fajita)) replaces `netdrv` this way.
 
 ## Licence
 
