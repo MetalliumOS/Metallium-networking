@@ -1,0 +1,11 @@
+[package]
+name = "metallium-net-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Says where the client sources (`client/*.rs`: sockets, TLS, HTTP) are, so the program SDK can compile them as its own modules from a checkout or a copy fetched from GitHub"
+links = "metallium_net_client"
+build = "build.rs"
+
+[lints]
+workspace = true
