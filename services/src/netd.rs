@@ -852,6 +852,11 @@ impl Ntp {
     }
 
     fn step(&mut self, stack: &mut Stack, now: u64) {
+        // (a time set by hand stays: nothing is asked while the kernel holds it, and a server is asked soon after it is let go)
+        if matches!(self.state, NtpState::Idle(_) | NtpState::Done(_)) && svc(CLOCK, 2, 0, 0, 0, 0)[0] == 1 {
+            self.state = NtpState::Idle(now + 2_000);
+            return;
+        }
         let st = core::mem::replace(&mut self.state, NtpState::Idle(0));
         self.state = match st {
             NtpState::Idle(at) => {
